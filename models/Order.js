@@ -76,6 +76,9 @@ const OrderSchema = new mongoose.Schema(
     razorpayOrderId: { type: String, default: null, index: true },
     razorpayPaymentId: { type: String, default: null },
     webhookEventIds: { type: [String], default: [] },
+    checkoutSessionId: { type: String, default: null, index: true },
+    stockCommitted: { type: Boolean, default: false },
+    couponRedeemed: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

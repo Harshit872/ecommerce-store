@@ -1,0 +1,186 @@
+import { NextResponse } from 'next/server';
+import { auth } from '@/auth';
+import dbConnect from '@/lib/db';
+import Order from '@/models/Order';
+import Cart from '@/models/Cart';
+import { calculateOrderQuote } from '@/lib/pricing';
+import {
+  checkoutOrderSchema,
+  commitOrderInventoryAndCoupon,
+  generateOrderNumber,
+  getSessionLockState,
+  signReceiptToken,
+} from '@/lib/checkout';
+import { getRazorpayClient } from '@/lib/razorpay';
+
+export async function POST(request) {
+  try {
+    const body = await request.json();
+    const parsed = checkoutOrderSchema.safeParse(body);
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: 'Please review your contact and shipping details.',
+          details: parsed.error.format(),
+        },
+        { status: 400 }
+      );
+    }
+
+    const { sessionId, items, couponCode, paymentMethod, shippingAddress } =
+      parsed.data;
+    const email = parsed.data.email.trim().toLowerCase();
+
+    await dbConnect();
+
+    const quote = await calculateOrderQuote({
+      items,
+      couponCode: couponCode ? couponCode.trim() : undefined,
+    });
+
+    if (couponCode && couponCode.trim() && !quote.pricing.couponValid) {
+      return NextResponse.json(
+        { error: quote.pricing.couponReason || 'Coupon is invalid or expired.' },
+        { status: 400 }
+      );
+    }
+
+    const lockState = await getSessionLockState({ sessionId, items });
+    if (!lockState.active) {
+      return NextResponse.json(
+        {
+          error:
+            'Your 10-minute stock reservation has expired. Please re-reserve your items.',
+          code: 'LOCK_EXPIRED',
+        },
+        { status: 409 }
+      );
+    }
+
+    const session = await auth();
+    const userId = session?.user?.id || null;
+    const orderNumber = generateOrderNumber();
+    const receiptToken = signReceiptToken(orderNumber, email);
+    const appliedCouponCode = quote.pricing.couponValid
+      ? quote.coupon?.code || null
+      : null;
+
+    const orderItems = quote.items.map((item) => ({
+      productId: item.productId,
+      sku: item.sku,
+      name: item.name,
+      size: item.size,
+      color: item.color,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    }));
+
+    const pricingSnapshot = {
+      subtotal: quote.pricing.subtotal,
+      discount: quote.pricing.discount,
+      gst: quote.pricing.gst,
+      shipping: quote.pricing.shipping,
+      total: quote.pricing.total,
+    };
+
+    if (paymentMethod === 'cod') {
+      const commitResult = await commitOrderInventoryAndCoupon({
+        items: quote.items,
+        sessionId,
+        couponCode: appliedCouponCode,
+      });
+
+      if (!commitResult.ok) {
+        return NextResponse.json(
+          {
+            error:
+              commitResult.error ||
+              'Unable to complete order with current stock.',
+            code: commitResult.code || 'COMMIT_FAILED',
+          },
+          { status: 409 }
+        );
+      }
+
+      await Order.create({
+        orderNumber,
+        userId,
+        email,
+        items: orderItems,
+        pricing: pricingSnapshot,
+        couponCode: appliedCouponCode,
+        shippingAddress,
+        paymentMethod: 'cod',
+        paymentStatus: 'pending',
+        fulfillmentStatus: 'Placed',
+        checkoutSessionId: sessionId,
+        stockCommitted: true,
+        couponRedeemed: Boolean(appliedCouponCode),
+      });
+
+      if (userId) {
+        await Cart.updateOne({ userId }, { $set: { items: [] } });
+      }
+
+      return NextResponse.json(
+        {
+          ok: true,
+          paymentMethod: 'cod',
+          orderNumber,
+          receiptToken,
+        },
+        { status: 201 }
+      );
+    }
+
+    // Razorpay online checkout initiation (integer paise from server quote)
+    const rzp = getRazorpayClient();
+    const rzpOrder = await rzp.orders.create({
+      amount: pricingSnapshot.total,
+      currency: 'INR',
+      receipt: orderNumber,
+    });
+
+    await Order.create({
+      orderNumber,
+      userId,
+      email,
+      items: orderItems,
+      pricing: pricingSnapshot,
+      couponCode: appliedCouponCode,
+      shippingAddress,
+      paymentMethod: 'razorpay',
+      paymentStatus: 'pending',
+      fulfillmentStatus: 'Placed',
+      razorpayOrderId: rzpOrder.id,
+      checkoutSessionId: sessionId,
+      stockCommitted: false,
+      couponRedeemed: false,
+    });
+
+    return NextResponse.json(
+      {
+        ok: true,
+        paymentMethod: 'razorpay',
+        orderNumber,
+        receiptToken,
+        razorpayOrderId: rzpOrder.id,
+        amount: pricingSnapshot.total,
+        currency: 'INR',
+        keyId:
+          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+          process.env.RAZORPAY_KEY_ID ||
+          '',
+      },
+      { status: 201 }
+    );
+  } catch (error) {
+    console.error('POST /api/orders error:', error);
+    const status = error?.statusCode || 500;
+    return NextResponse.json(
+      { error: error?.message || 'Failed to initiate order' },
+      { status }
+    );
+  }
+}
