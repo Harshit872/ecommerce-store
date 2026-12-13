@@ -1,0 +1,20 @@
+# Dependencies & Build
+node_modules/
+.next/
+out/
+build/
+.vercel/
+
+# Secrets & Environment
+.env
+.env*
+
+# Internal Planning, Docs & Agent Files
+.planning/
+.agent/
+.gsd/
+.roo/
+PRD.md
+GEMINI.md
+AGENTS.md
+progress.txt
