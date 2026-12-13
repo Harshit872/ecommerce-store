@@ -59,6 +59,29 @@ function formatCountdown(seconds) {
   return `${mins}:${secs}`;
 }
 
+function loadRazorpayScript() {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+
+  return new Promise((resolve) => {
+    const existing = document.querySelector(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true));
+      existing.addEventListener('error', () => resolve(false));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function CheckoutClient() {
   const router = useRouter();
   const { data: session, status: authStatus } = useSession();
@@ -92,6 +115,7 @@ export default function CheckoutClient() {
   const [couponError, setCouponError] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [paymentNotice, setPaymentNotice] = useState('');
 
@@ -311,13 +335,14 @@ export default function CheckoutClient() {
       return;
     }
 
+    const activeSessionId = sessionIdRef.current || sessionId;
     setSubmitting(true);
     try {
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sessionId,
+          sessionId: activeSessionId,
           items: minimalItems,
           couponCode: appliedCoupon,
           paymentMethod,
@@ -351,10 +376,109 @@ export default function CheckoutClient() {
         return;
       }
 
-      setSubmitError(
-        'Online Razorpay modal integration will be finalized in Plan 04-02.'
-      );
-      setSubmitting(false);
+      const sdkLoaded = await loadRazorpayScript();
+      if (!sdkLoaded || !window.Razorpay) {
+        setSubmitError(
+          'Unable to load Razorpay Checkout. Please check your connection or choose Cash on Delivery.'
+        );
+        setSubmitting(false);
+        return;
+      }
+
+      let paymentFailed = false;
+      const rzp = new window.Razorpay({
+        key: data.keyId,
+        amount: data.amount,
+        currency: data.currency || 'INR',
+        name: 'ATELIER',
+        description: `Order ${data.orderNumber}`,
+        order_id: data.razorpayOrderId,
+        prefill: {
+          name: validated.shippingAddress.name,
+          email: validated.email,
+          contact: validated.shippingAddress.phone,
+        },
+        theme: { color: '#0f172a' },
+        handler: async (response) => {
+          setVerifyingPayment(true);
+          try {
+            const verifyRes = await fetch('/api/orders/verify-razorpay', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            });
+            const verifyData = await verifyRes.json();
+
+            if (!verifyRes.ok) {
+              setVerifyingPayment(false);
+              setSubmitting(false);
+              await fetch('/api/checkout/release', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: activeSessionId }),
+              }).catch(() => {});
+              setLockStatus('failed');
+              setLockMessage(
+                verifyData.error ||
+                  'Payment verification failed and your temporary hold was released.'
+              );
+              return;
+            }
+
+            clearCheckoutSessionId();
+            await clearCart();
+            router.push(
+              `/checkout/success?orderNumber=${encodeURIComponent(
+                verifyData.orderNumber || data.orderNumber
+              )}&token=${encodeURIComponent(
+                verifyData.receiptToken || data.receiptToken
+              )}`
+            );
+          } catch {
+            setVerifyingPayment(false);
+            setSubmitting(false);
+            setSubmitError(
+              'Network error while confirming payment. Check your orders or try again.'
+            );
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            if (paymentFailed) return;
+            setSubmitting(false);
+            const left = expiresAt
+              ? Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))
+              : remainingSec;
+            if (left > 0) {
+              setPaymentNotice(
+                `Payment window closed. Your stock is still held for ${formatCountdown(
+                  left
+                )} — retry payment or choose Cash on Delivery.`
+              );
+            }
+          },
+        },
+      });
+
+      rzp.on('payment.failed', async () => {
+        paymentFailed = true;
+        setSubmitting(false);
+        await fetch('/api/checkout/release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: activeSessionId }),
+        }).catch(() => {});
+        setLockStatus('failed');
+        setLockMessage(
+          'Payment could not be completed and your temporary hold was released. Re-reserve stock to try again.'
+        );
+      });
+
+      rzp.open();
     } catch (err) {
       console.error('Order submission error:', err);
       setSubmitError('Network error while submitting your order.');
@@ -364,7 +488,7 @@ export default function CheckoutClient() {
 
   const activePricing = quotedPricing || cartPricing;
   const isUrgent = lockStatus === 'active' && remainingSec < 120;
-  const canSubmit = lockStatus === 'active' && !submitting;
+  const canSubmit = lockStatus === 'active' && !submitting && !verifyingPayment;
 
   if (cartLoading) {
     return (
@@ -406,6 +530,21 @@ export default function CheckoutClient() {
 
   return (
     <div className="bg-white">
+      {verifyingPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-lg">
+            <Loader2 className="mx-auto h-8 w-8 animate-spin text-slate-900" />
+            <h2 className="mt-4 text-lg font-semibold text-slate-900">
+              Confirming payment...
+            </h2>
+            <p className="mt-1.5 text-sm text-slate-500">
+              Verifying your Razorpay payment and finalizing your order. Please
+              do not close this tab.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Sticky 10-minute reservation countdown banner */}
       <div
         className={`sticky top-16 z-30 border-b px-4 py-2.5 transition-colors ${
