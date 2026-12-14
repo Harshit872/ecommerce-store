@@ -66,6 +66,29 @@ export async function PATCH(request, context) {
       return NextResponse.json({ product: updated });
     }
 
+    if (
+      body &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      Object.keys(body).length === 1 &&
+      typeof body.isActive === 'boolean'
+    ) {
+      const updated = await Product.findByIdAndUpdate(
+        id,
+        { $set: { isActive: body.isActive } },
+        { new: true }
+      ).lean();
+
+      if (!updated) {
+        return NextResponse.json(
+          { error: 'Product not found' },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({ product: updated });
+    }
+
     const parsed = adminProductSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(

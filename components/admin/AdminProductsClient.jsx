@@ -358,7 +358,7 @@ export default function AdminProductsClient({
         body: JSON.stringify(payload),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setFormError(data?.error || 'Failed to save product.');
         return;
@@ -396,7 +396,7 @@ export default function AdminProductsClient({
       const response = await fetch(`/api/admin/products/${deleteTarget._id}`, {
         method: 'DELETE',
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         setBanner({
@@ -444,31 +444,12 @@ export default function AdminProductsClient({
 
   async function handleRestoreProduct(product) {
     try {
-      const payload = {
-        name: product.name,
-        slug: product.slug,
-        category: product.category,
-        description: product.description,
-        basePrice: Number(product.basePrice || 0),
-        images: product.images || [],
-        featured: Boolean(product.featured),
-        isActive: true,
-        variants: (product.variants || []).map((v) => ({
-          sku: v.sku,
-          size: v.size,
-          color: v.color,
-          colorHex: v.colorHex || '#0f172a',
-          stock: Number(v.stock || 0),
-          price: Number(v.price ?? product.basePrice ?? 0),
-        })),
-      };
-
       const response = await fetch(`/api/admin/products/${product._id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ isActive: true }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setBanner({
           type: 'error',

@@ -79,6 +79,7 @@ function formatExpiryDate(iso) {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
+    timeZone: 'UTC',
   });
 }
 
@@ -216,7 +217,7 @@ export default function AdminCouponsClient({ initialCoupons = [] }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         setFeedback({
@@ -265,7 +266,7 @@ export default function AdminCouponsClient({ initialCoupons = [] }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isActive: !coupon.isActive }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback({
           type: 'error',
@@ -302,7 +303,7 @@ export default function AdminCouponsClient({ initialCoupons = [] }) {
       const res = await fetch(`/api/admin/coupons/${coupon._id}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback({
           type: 'error',

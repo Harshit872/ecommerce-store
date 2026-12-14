@@ -26,12 +26,20 @@ export default function LowStockAlertsTable({ alerts = [] }) {
 
   async function handleRestock(alert) {
     const key = getRowKey(alert);
-    const parsedStock = Math.max(0, Math.round(Number(getStockValue(alert))));
+    const rawValue = String(getStockValue(alert)).trim();
+    const numericValue = Number(rawValue);
 
-    if (!Number.isFinite(parsedStock)) {
-      setErrorMessage('Enter a valid non-negative stock quantity.');
+    if (
+      rawValue === '' ||
+      !Number.isFinite(numericValue) ||
+      !Number.isInteger(numericValue) ||
+      numericValue < 0
+    ) {
+      setErrorMessage('Enter a valid non-negative whole number stock quantity.');
       return;
     }
+
+    const parsedStock = numericValue;
 
     setErrorMessage('');
     setSavingKey(key);
@@ -49,7 +57,7 @@ export default function LowStockAlertsTable({ alerts = [] }) {
         }),
       });
 
-      const payload = await response.json();
+      const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         setErrorMessage(payload?.error || 'Failed to restock variant.');
         return;

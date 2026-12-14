@@ -47,18 +47,25 @@ export default async function AdminPage() {
     Order.find({}).sort({ createdAt: -1 }).lean(),
   ]);
 
+  const isUnpaidRazorpay = (order) =>
+    order.paymentMethod === 'razorpay' && order.paymentStatus !== 'paid';
+
   const totalRevenuePaise = orders.reduce((sum, order) => {
     if (
       order.fulfillmentStatus === 'Cancelled' ||
-      order.paymentStatus === 'failed'
+      order.paymentStatus === 'failed' ||
+      order.paymentStatus === 'refunded' ||
+      isUnpaidRazorpay(order)
     ) {
       return sum;
     }
     return sum + Number(order.pricing?.total || 0);
   }, 0);
 
-  const pendingFulfillmentCount = orders.filter((order) =>
-    ['Placed', 'Packed'].includes(order.fulfillmentStatus)
+  const pendingFulfillmentCount = orders.filter(
+    (order) =>
+      ['Placed', 'Packed'].includes(order.fulfillmentStatus) &&
+      !isUnpaidRazorpay(order)
   ).length;
 
   const activeProducts = products.filter((p) => p.isActive !== false);

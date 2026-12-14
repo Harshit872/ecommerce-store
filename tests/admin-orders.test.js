@@ -62,10 +62,41 @@ describe('Admin order fulfillment state machine (lib/adminOrders.js)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.order.fulfillmentStatus).toBe(toStatus);
       expect(findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: 'ord_1', fulfillmentStatus: fromStatus },
+        {
+          _id: 'ord_1',
+          fulfillmentStatus: fromStatus,
+          paymentStatus: 'paid',
+        },
         { $set: { fulfillmentStatus: toStatus } },
         { new: true }
       );
+    }
+
+    for (const unpaidStatus of ['pending', 'failed']) {
+      const findOneAndUpdate = vi.fn();
+      const res = await advanceOrderStatus({
+        orderId: 'ord_unpaid_rzp',
+        targetStatus: 'Packed',
+        deps: {
+          connectFn: vi.fn(),
+          OrderModel: {
+            findById: vi.fn().mockReturnValue({
+              lean: vi.fn().mockResolvedValue({
+                _id: 'ord_unpaid_rzp',
+                fulfillmentStatus: 'Placed',
+                paymentMethod: 'razorpay',
+                paymentStatus: unpaidStatus,
+                stockCommitted: false,
+              }),
+            }),
+            findOneAndUpdate,
+          },
+        },
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.statusCode).toBe(400);
+      expect(findOneAndUpdate).not.toHaveBeenCalled();
     }
 
     const invalidTransitions = [
@@ -134,7 +165,11 @@ describe('Admin order fulfillment state machine (lib/adminOrders.js)', () => {
 
     expect(codRes.ok).toBe(true);
     expect(codUpdate).toHaveBeenCalledWith(
-      { _id: 'ord_cod', fulfillmentStatus: 'Shipped' },
+      {
+        _id: 'ord_cod',
+        fulfillmentStatus: 'Shipped',
+        paymentStatus: 'pending',
+      },
       { $set: { fulfillmentStatus: 'Delivered', paymentStatus: 'paid' } },
       { new: true }
     );
@@ -170,7 +205,11 @@ describe('Admin order fulfillment state machine (lib/adminOrders.js)', () => {
 
     expect(rzpRes.ok).toBe(true);
     expect(rzpUpdate).toHaveBeenCalledWith(
-      { _id: 'ord_rzp', fulfillmentStatus: 'Shipped' },
+      {
+        _id: 'ord_rzp',
+        fulfillmentStatus: 'Shipped',
+        paymentStatus: 'paid',
+      },
       { $set: { fulfillmentStatus: 'Delivered' } },
       { new: true }
     );

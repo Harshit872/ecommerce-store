@@ -54,7 +54,12 @@ export default async function OrderDetailPage({ params, searchParams }) {
   const { orderNumber } = await params;
   const sp = await searchParams;
   const token = String(sp?.token || '').trim();
-  const decodedOrderNumber = decodeURIComponent(orderNumber || '').trim();
+  let decodedOrderNumber = '';
+  try {
+    decodedOrderNumber = decodeURIComponent(orderNumber || '').trim().toUpperCase();
+  } catch {
+    decodedOrderNumber = String(orderNumber || '').trim().toUpperCase();
+  }
 
   await dbConnect();
   const order = decodedOrderNumber

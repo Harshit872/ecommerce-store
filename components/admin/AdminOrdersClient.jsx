@@ -137,7 +137,7 @@ export default function AdminOrdersClient({ initialOrders = [] }) {
           targetStatus: nextStatus,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback({
           type: 'error',
@@ -183,7 +183,7 @@ export default function AdminOrdersClient({ initialOrders = [] }) {
           reason: cancelReason.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback({
           type: 'error',
@@ -359,6 +359,9 @@ export default function AdminOrdersClient({ initialOrders = [] }) {
                 {filteredOrders.map((order) => {
                   const nextStatus =
                     ALLOWED_NEXT_STATUS[order.fulfillmentStatus] || null;
+                  const isUnpaidRazorpay =
+                    order.paymentMethod === 'razorpay' &&
+                    order.paymentStatus !== 'paid';
                   const canCancel =
                     order.fulfillmentStatus === 'Placed' ||
                     order.fulfillmentStatus === 'Packed';
@@ -436,14 +439,23 @@ export default function AdminOrdersClient({ initialOrders = [] }) {
                           {nextStatus && (
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || isUnpaidRazorpay}
+                              title={
+                                isUnpaidRazorpay
+                                  ? `Cannot advance Razorpay order while payment is ${order.paymentStatus}`
+                                  : undefined
+                              }
                               onClick={() => handleAdvance(order, nextStatus)}
                               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               {isBusy
                                 ? 'Updating...'
-                                : `Mark as ${nextStatus}`}
-                              <ArrowRight className="h-3.5 w-3.5" />
+                                : isUnpaidRazorpay
+                                  ? 'Awaiting Payment'
+                                  : `Mark as ${nextStatus}`}
+                              {!isUnpaidRazorpay && (
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              )}
                             </button>
                           )}
 
