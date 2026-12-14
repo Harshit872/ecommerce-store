@@ -7,6 +7,7 @@ build/
 
 # Secrets & Environment
 .env
+.env.local
 .env*
 
 # Internal Planning, Docs & Agent Files
@@ -15,8 +16,24 @@ build/
 .gsd/
 .roo/
 PRD.md
-GEMINI.m
+SPEC.md
+ROADMAP.md
+PLANNING.md
+RESEARCH.md
+ARCHITECTURE.md
 progress.txt
+*-PLAN.md
+*-SUMMARY.md
+*-CONTEXT.md
+*-RESEARCH.md
+*-VALIDATION.md
+*-VERIFICATION.md
+*-SECURITY.md
+*-REVIEW.md
+*-UI-SPEC.md
+*-USER-SETUP.md
+*-UAT.md
+*-DISCUSSION-LOG.md
 
 AGENTS.md
 GEMINI.md
