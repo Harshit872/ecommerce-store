@@ -59,6 +59,12 @@ export default async function Navbar() {
                     {user ? (
                         <div className="flex items-center gap-3 text-xs font-medium text-slate-700">
                             <span className="hidden lg:inline">Hi, {user.name || user.email}</span>
+                            <Link
+                                href="/orders"
+                                className="hover:text-slate-900 transition-colors"
+                            >
+                                Orders
+                            </Link>
                             {user.role === "admin" && (
                                 <Link
                                     href="/admin"
@@ -79,13 +85,21 @@ export default async function Navbar() {
                             </form>
                         </div>
                     ) : (
-                        <Link
-                            href="/login"
-                            className="flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors"
-                        >
-                            <UserIcon className="h-4 w-4" />
-                            <span>Sign In</span>
-                        </Link>
+                        <div className="flex items-center gap-3">
+                            <Link
+                                href="/orders"
+                                className="text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors"
+                            >
+                                Track Order
+                            </Link>
+                            <Link
+                                href="/login"
+                                className="flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors"
+                            >
+                                <UserIcon className="h-4 w-4" />
+                                <span>Sign In</span>
+                            </Link>
+                        </div>
                     )}
 
                     {/* Cart Drawer Trigger */}
