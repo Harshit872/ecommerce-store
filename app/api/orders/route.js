@@ -9,6 +9,7 @@ import {
   commitOrderInventoryAndCoupon,
   generateOrderNumber,
   getSessionLockState,
+  isSamePendingRazorpayOrder,
   signReceiptToken,
 } from '@/lib/checkout';
 import { getRazorpayClient } from '@/lib/razorpay';
@@ -98,6 +99,20 @@ export async function POST(request) {
       );
     }
 
+    const paidOrder = await Order.findOne({
+      checkoutSessionId: sessionId,
+      paymentStatus: 'paid',
+    });
+    if (paidOrder) {
+      return NextResponse.json(
+        {
+          error: 'An order for this checkout session has already been paid.',
+          code: 'SESSION_ALREADY_PAID',
+        },
+        { status: 409 }
+      );
+    }
+
     const session = await auth();
     const userId = session?.user?.id || null;
     const orderNumber = generateOrderNumber();
@@ -159,6 +174,21 @@ export async function POST(request) {
         couponRedeemed: Boolean(appliedCouponCode),
       });
 
+      await Order.updateMany(
+        {
+          checkoutSessionId: sessionId,
+          paymentMethod: 'razorpay',
+          paymentStatus: 'pending',
+          stockCommitted: false,
+        },
+        {
+          $set: {
+            paymentStatus: 'failed',
+            fulfillmentStatus: 'Cancelled',
+          },
+        }
+      );
+
       if (userId) {
         await Cart.updateOne({ userId }, { $set: { items: [] } });
       }
@@ -175,6 +205,63 @@ export async function POST(request) {
     }
 
     // Razorpay online checkout initiation (integer paise from server quote)
+    const existingPending = await Order.findOne({
+      checkoutSessionId: sessionId,
+      paymentMethod: 'razorpay',
+      paymentStatus: 'pending',
+      fulfillmentStatus: { $ne: 'Cancelled' },
+    }).sort({ createdAt: -1 });
+
+    const candidateSnapshot = {
+      email,
+      couponCode: appliedCouponCode,
+      pricing: pricingSnapshot,
+      items: orderItems,
+      shippingAddress,
+    };
+
+    if (
+      existingPending &&
+      existingPending.razorpayOrderId &&
+      isSamePendingRazorpayOrder(existingPending, candidateSnapshot)
+    ) {
+      return NextResponse.json(
+        {
+          ok: true,
+          reused: true,
+          paymentMethod: 'razorpay',
+          orderNumber: existingPending.orderNumber,
+          receiptToken: signReceiptToken(
+            existingPending.orderNumber,
+            existingPending.email
+          ),
+          razorpayOrderId: existingPending.razorpayOrderId,
+          amount: existingPending.pricing.total,
+          currency: 'INR',
+          keyId:
+            process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+            process.env.RAZORPAY_KEY_ID ||
+            '',
+        },
+        { status: 200 }
+      );
+    }
+
+    await Order.updateMany(
+      {
+        checkoutSessionId: sessionId,
+        paymentMethod: 'razorpay',
+        paymentStatus: 'pending',
+        stockCommitted: false,
+      },
+      {
+        $set: {
+          paymentStatus: 'failed',
+          fulfillmentStatus: 'Cancelled',
+        },
+      }
+    );
+
     const rzp = getRazorpayClient();
     const rzpOrder = await rzp.orders.create({
       amount: pricingSnapshot.total,
