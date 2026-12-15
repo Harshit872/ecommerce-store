@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { useSession } from 'next-auth/react';
+import { runDeduplicatedUserSync } from '@/lib/cartClient';
 
 const GUEST_CART_KEY = 'atelier_guest_cart_v1';
 const FREE_SHIPPING_THRESHOLD_PAISE = 99900;
@@ -100,6 +101,7 @@ export default function CartProvider({ children }) {
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const mergedUserIdRef = useRef(null);
+  const inFlightSyncRef = useRef(null);
   const itemsRef = useRef(items);
   const pricingRef = useRef(pricing);
 
@@ -174,60 +176,59 @@ export default function CartProvider({ children }) {
   );
 
   useEffect(() => {
+    if (status === 'loading') return undefined;
+
     let active = true;
 
-    async function initCart() {
-      if (status === 'loading') return;
+    Promise.resolve().then(async () => {
+      if (!active) return;
 
       if (status === 'authenticated' && session?.user?.id) {
         const userId = session.user.id;
         if (mergedUserIdRef.current === userId) {
+          if (active) setLoading(false);
+          return;
+        }
+
+        setLoading(true);
+
+        const result = await runDeduplicatedUserSync({
+          userId,
+          inFlightSyncRef,
+          mergedUserIdRef,
+          readGuestCartFn: readGuestCart,
+          clearGuestCartFn: () => {
+            if (typeof window !== 'undefined') {
+              window.localStorage.removeItem(GUEST_CART_KEY);
+            }
+          },
+        });
+
+        if (!active) return;
+
+        if (result.alreadySynced) {
           setLoading(false);
           return;
         }
-        mergedUserIdRef.current = userId;
-        setLoading(true);
 
-        const guestItems = readGuestCart();
-        if (guestItems.length > 0) {
-          window.localStorage.removeItem(GUEST_CART_KEY);
-          try {
-            const res = await fetch('/api/cart/merge', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ guestItems }),
-            });
-            if (active && res.ok) {
-              const data = await res.json();
-              setItems(data.items || []);
-              setPricing(data.pricing || EMPTY_PRICING);
-              setNotices(data.notices || []);
-            }
-          } catch (err) {
-            console.error('Cart merge failed:', err);
-          } finally {
-            if (active) setLoading(false);
-          }
+        if (result.ok) {
+          setItems(result.items || []);
+          setPricing(result.pricing || EMPTY_PRICING);
+          setNotices(result.notices || []);
+          setLoading(false);
           return;
         }
 
-        try {
-          const res = await fetch('/api/cart');
-          if (active && res.ok) {
-            const data = await res.json();
-            setItems(data.items || []);
-            setPricing(data.pricing || EMPTY_PRICING);
-            setNotices(data.notices || []);
-          }
-        } catch (err) {
-          console.error('Cart load failed:', err);
-        } finally {
-          if (active) setLoading(false);
+        if (result.fallbackGuestItems?.length > 0) {
+          await hydrateGuest(result.fallbackGuestItems);
+        } else {
+          setLoading(false);
         }
         return;
       }
 
       // Unauthenticated (including after sign-out)
+      inFlightSyncRef.current = null;
       if (mergedUserIdRef.current !== null) {
         mergedUserIdRef.current = null;
         setItems([]);
@@ -239,9 +240,8 @@ export default function CartProvider({ children }) {
       if (active) {
         await hydrateGuest(guestItems);
       }
-    }
+    });
 
-    initCart();
     return () => {
       active = false;
     };
