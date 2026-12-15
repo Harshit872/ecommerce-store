@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { User as UserIcon, Search } from "lucide-react";
-import { auth, signOut } from "@/auth";
+import { auth } from "@/auth";
 import CartButton from "@/components/layout/CartButton";
+import SignOutButton from "@/components/layout/SignOutButton";
 
 export default async function Navbar() {
     const session = await auth();
@@ -73,16 +74,7 @@ export default async function Navbar() {
                                     Admin
                                 </Link>
                             )}
-                            <form
-                                action={async () => {
-                                    "use server";
-                                    await signOut({ redirectTo: "/" });
-                                }}
-                            >
-                                <button type="submit" className="text-slate-500 hover:text-slate-900">
-                                    Sign Out
-                                </button>
-                            </form>
+                            <SignOutButton />
                         </div>
                     ) : (
                         <div className="flex items-center gap-3">
