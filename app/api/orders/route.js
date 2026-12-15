@@ -16,6 +16,8 @@ import { checkRateLimit, extractClientIp } from '@/lib/rateLimit';
 
 const COD_LIMIT = 10;
 const COD_WINDOW_MS = 15 * 60 * 1000;
+const RAZORPAY_LIMIT = 15;
+const RAZORPAY_WINDOW_MS = 15 * 60 * 1000;
 
 export async function POST(request) {
   try {
@@ -45,29 +47,29 @@ export async function POST(request) {
       parsed.data;
     const email = parsed.data.email.trim().toLowerCase();
 
-    if (paymentMethod === 'cod') {
-      const ip = extractClientIp(request);
-      const rateLimit = await checkRateLimit({
-        key: `order_cod:${ip}`,
-        limit: COD_LIMIT,
-        windowMs: COD_WINDOW_MS,
-      });
+    const ip = extractClientIp(request);
+    const isCod = paymentMethod === 'cod';
+    const rateLimit = await checkRateLimit({
+      key: isCod ? `order_cod:${ip}` : `order_razorpay:${ip}`,
+      limit: isCod ? COD_LIMIT : RAZORPAY_LIMIT,
+      windowMs: isCod ? COD_WINDOW_MS : RAZORPAY_WINDOW_MS,
+    });
 
-      if (!rateLimit.allowed) {
-        return NextResponse.json(
-          {
-            error:
-              'Too many COD order attempts. Please wait before trying again.',
-            retryAfterSeconds: rateLimit.retryAfterSeconds,
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: isCod
+            ? 'Too many COD order attempts. Please wait before trying again.'
+            : 'Too many online payment attempts. Please wait before trying again.',
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(rateLimit.retryAfterSeconds),
           },
-          {
-            status: 429,
-            headers: {
-              'Retry-After': String(rateLimit.retryAfterSeconds),
-            },
-          }
-        );
-      }
+        }
+      );
     }
 
     await dbConnect();

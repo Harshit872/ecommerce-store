@@ -6,6 +6,10 @@ import {
   getSessionLockState,
   releaseCheckoutLocks,
 } from '@/lib/checkout';
+import { checkRateLimit, extractClientIp } from '@/lib/rateLimit';
+
+const LOCK_LIMIT = 30;
+const LOCK_WINDOW_MS = 10 * 60 * 1000;
 
 const lockRequestSchema = z.object({
   sessionId: z.string().min(1, { error: 'Checkout sessionId is required' }),
@@ -34,13 +38,45 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const body = await request.json();
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON request body' },
+        { status: 400 }
+      );
+    }
+
     const parsed = lockRequestSchema.safeParse(body);
 
     if (!parsed.success) {
       return NextResponse.json(
         { error: 'Invalid lock request payload', details: parsed.error.format() },
         { status: 400 }
+      );
+    }
+
+    const ip = extractClientIp(request);
+    const rateLimit = await checkRateLimit({
+      key: `checkout_lock:${ip}`,
+      limit: LOCK_LIMIT,
+      windowMs: LOCK_WINDOW_MS,
+    });
+
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            'Too many stock reservation attempts. Please wait a few minutes before trying again.',
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(rateLimit.retryAfterSeconds),
+          },
+        }
       );
     }
 
