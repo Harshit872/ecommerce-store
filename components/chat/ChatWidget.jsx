@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  CheckCircle2,
   RotateCcw,
   SendHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
 import ChatProductCard from '@/components/chat/ChatProductCard';
+import { useCart } from '@/components/providers/CartProvider';
 
 const CHAT_HISTORY_STORAGE_KEY = 'atelier_chat_history_v1';
 
@@ -26,12 +28,15 @@ function createMessageId() {
 
 export default function ChatWidget() {
   const pathname = usePathname() || '';
+  const { addItem, openDrawer } = useCart();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [pendingAddKey, setPendingAddKey] = useState('');
+  const [addedKeys, setAddedKeys] = useState({});
   const hydratedRef = useRef(false);
   const messagesEndRef = useRef(null);
 
@@ -148,6 +153,33 @@ export default function ChatWidget() {
         return;
       }
 
+      const actions = Array.isArray(data?.actions) ? data.actions : [];
+      const executedAdds = [];
+      for (const action of actions) {
+        if (
+          action?.type === 'ADD_TO_CART' &&
+          action.payload?.productId &&
+          action.payload?.sku
+        ) {
+          const payload = action.payload;
+          const addKey = `${payload.productId}:${payload.sku}`;
+          setPendingAddKey(addKey);
+          try {
+            await addItem(payload, { openDrawer: false });
+            executedAdds.push({
+              productId: payload.productId,
+              sku: payload.sku,
+              size: payload.size,
+              color: payload.color,
+              quantity: payload.quantity || 1,
+            });
+            setAddedKeys((prev) => ({ ...prev, [addKey]: true }));
+          } finally {
+            setPendingAddKey('');
+          }
+        }
+      }
+
       const assistantReply = {
         id: createMessageId(),
         role: 'assistant',
@@ -158,7 +190,8 @@ export default function ChatWidget() {
           ? data.products.slice(0, 4)
           : [],
         disambiguation: data?.disambiguation || null,
-        actions: Array.isArray(data?.actions) ? data.actions : [],
+        actions,
+        addedItems: executedAdds,
         isError: false,
       };
 
@@ -221,6 +254,80 @@ export default function ChatWidget() {
       window.sessionStorage.removeItem(CHAT_HISTORY_STORAGE_KEY);
     } catch {
       // Ignore storage errors
+    }
+  }
+
+  async function handleQuickAdd(product, variant) {
+    if (!product || !variant || variant.availableStock <= 0) return;
+    const addKey = `${product.productId}:${variant.sku}`;
+    if (pendingAddKey) return;
+    setPendingAddKey(addKey);
+    try {
+      await addItem(
+        {
+          productId: product.productId,
+          sku: variant.sku,
+          name: product.name,
+          slug: product.slug,
+          image: product.image || '',
+          size: variant.size,
+          color: variant.color,
+          colorHex: variant.colorHex || '#0f172a',
+          unitPrice: variant.price,
+          availableStock: variant.availableStock,
+          quantity: 1,
+        },
+        { openDrawer: false }
+      );
+      setAddedKeys((prev) => ({ ...prev, [addKey]: true }));
+    } finally {
+      setPendingAddKey('');
+    }
+  }
+
+  async function handleDisambiguationSelect(msgId, disambiguation, option) {
+    if (!disambiguation || !option || option.availableStock <= 0) return;
+    const addKey = `${disambiguation.productId}:${option.sku}`;
+    if (pendingAddKey) return;
+    setPendingAddKey(addKey);
+    try {
+      await addItem(
+        {
+          productId: disambiguation.productId,
+          sku: option.sku,
+          name: disambiguation.name,
+          slug: disambiguation.slug,
+          image: disambiguation.image || '',
+          size: option.size,
+          color: option.color,
+          colorHex: option.colorHex || '#0f172a',
+          unitPrice: option.unitPrice,
+          availableStock: option.availableStock,
+          quantity: Math.min(
+            disambiguation.quantity || 1,
+            option.availableStock,
+            10
+          ),
+        },
+        { openDrawer: false }
+      );
+      setAddedKeys((prev) => ({ ...prev, [addKey]: true }));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                disambiguationAdded: {
+                  sku: option.sku,
+                  size: option.size,
+                  color: option.color,
+                },
+              }
+            : m
+        )
+      );
+    } finally {
+      setPendingAddKey('');
     }
   }
 
@@ -332,8 +439,9 @@ export default function ChatWidget() {
                 <button
                   key={prompt}
                   type="button"
+                  disabled={loading || retryAfter > 0}
                   onClick={() => submitPrompt(prompt)}
-                  className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-900 transition hover:border-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-900 transition hover:border-slate-900 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
                 >
                   {prompt}
                 </button>
@@ -383,11 +491,121 @@ export default function ChatWidget() {
               );
             }
 
+            const inStockDisambiguationOptions = (
+              msg.disambiguation?.options || []
+            ).filter((v) => v.availableStock > 0);
+
             return (
               <div key={msg.id} className="space-y-2">
                 <div className="max-w-[92%] rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-normal leading-relaxed text-slate-900">
                   {msg.content}
                 </div>
+
+                {Array.isArray(msg.addedItems) &&
+                  msg.addedItems.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {msg.addedItems.map((added) => (
+                        <div
+                          key={`${added.productId}:${added.sku}`}
+                          className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs text-emerald-800"
+                        >
+                          <CheckCircle2
+                            className="h-4 w-4 shrink-0 text-emerald-700"
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium">
+                            Added {added.size} · {added.color}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={openDrawer}
+                            className="inline-flex min-h-[44px] items-center px-1 text-xs font-semibold text-emerald-800 underline hover:text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                          >
+                            Open Bag
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                {inStockDisambiguationOptions.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Select an in-stock option:
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {inStockDisambiguationOptions.map((option) => {
+                        const optKey = `${msg.disambiguation.productId}:${option.sku}`;
+                        const isOptionSelected =
+                          msg.disambiguationAdded?.sku === option.sku;
+                        const isOptionAdding = pendingAddKey === optKey;
+                        return (
+                          <button
+                            key={option.sku}
+                            type="button"
+                            disabled={Boolean(pendingAddKey)}
+                            onClick={() =>
+                              handleDisambiguationSelect(
+                                msg.id,
+                                msg.disambiguation,
+                                option
+                              )
+                            }
+                            aria-pressed={isOptionSelected}
+                            className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 ${
+                              isOptionSelected
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-200 bg-white text-slate-800 hover:border-slate-900'
+                            }`}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-slate-300"
+                              style={{
+                                backgroundColor: option.colorHex || '#0f172a',
+                              }}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isOptionAdding
+                                ? 'Adding...'
+                                : `${option.color} · Size ${option.size}`}
+                            </span>
+                            {option.availableStock <= 5 && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  isOptionSelected
+                                    ? 'bg-amber-400/20 text-amber-200'
+                                    : 'bg-amber-50 text-amber-700'
+                                }`}
+                              >
+                                Only {option.availableStock} left
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {msg.disambiguationAdded && (
+                      <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs text-emerald-800">
+                        <CheckCircle2
+                          className="h-4 w-4 shrink-0 text-emerald-700"
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium">
+                          Added {msg.disambiguationAdded.size} ·{' '}
+                          {msg.disambiguationAdded.color}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openDrawer}
+                          className="inline-flex min-h-[44px] items-center px-1 text-xs font-semibold text-emerald-800 underline hover:text-emerald-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                        >
+                          Added · Open Bag
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {Array.isArray(msg.products) && msg.products.length > 0 && (
                   <div className="max-w-full space-y-2">
@@ -395,6 +613,10 @@ export default function ChatWidget() {
                       <ChatProductCard
                         key={product.productId || product.slug}
                         product={product}
+                        onQuickAdd={handleQuickAdd}
+                        onOpenBag={openDrawer}
+                        pendingAddKey={pendingAddKey}
+                        addedKeys={addedKeys}
                       />
                     ))}
                   </div>

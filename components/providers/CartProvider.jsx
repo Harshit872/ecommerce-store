@@ -253,7 +253,8 @@ export default function CartProvider({ children }) {
   }, [status, hydrateGuest]);
 
   const addItem = useCallback(
-    async (itemMeta) => {
+    async (itemMeta, options = {}) => {
+      const { openDrawer: shouldOpenDrawer = true } = options;
       const prevItems = items;
       const prevPricing = pricing;
       const addQty = Math.max(1, Number(itemMeta.quantity || 1));
@@ -296,7 +297,9 @@ export default function CartProvider({ children }) {
 
       setItems(nextItems);
       setPricing(computeOptimisticPricing(nextItems));
-      setIsOpen(true);
+      if (shouldOpenDrawer) {
+        setIsOpen(true);
+      }
 
       await syncWithServer(nextItems, prevItems, prevPricing);
     },

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { ImageOff } from 'lucide-react';
+import { CheckCircle2, ImageOff } from 'lucide-react';
 import { formatINR } from '@/lib/utils';
 
 function isSafeHttpUrl(url) {
@@ -38,7 +38,9 @@ function ProductThumbnail({ src, alt }) {
 export default function ChatProductCard({
   product,
   onQuickAdd,
+  onOpenBag,
   pendingAddKey = '',
+  addedKeys = {},
 }) {
   const inStockVariants = (product?.inStockVariants || []).filter(
     (v) => v.availableStock > 0
@@ -62,6 +64,8 @@ export default function ChatProductCard({
     ? `${product.productId}:${activeVariant.sku}`
     : '';
   const isAdding = Boolean(pendingAddKey && pendingAddKey === addKey);
+  const isAnyAdding = Boolean(pendingAddKey);
+  const isAdded = Boolean(addKey && addedKeys?.[addKey]);
 
   return (
     <div className="flex gap-4 rounded-xl border border-slate-200 bg-white p-4">
@@ -108,15 +112,30 @@ export default function ChatProductCard({
         )}
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          {typeof onQuickAdd === 'function' && activeVariant && (
+          {isAdded ? (
             <button
               type="button"
-              disabled={isAdding}
-              onClick={() => onQuickAdd(product, activeVariant)}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+              onClick={() => onOpenBag?.()}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
             >
-              {isAdding ? 'Adding...' : 'Quick Add'}
+              <CheckCircle2
+                className="h-4 w-4 shrink-0 text-emerald-700"
+                aria-hidden="true"
+              />
+              <span>Added · Open Bag</span>
             </button>
+          ) : (
+            typeof onQuickAdd === 'function' &&
+            activeVariant && (
+              <button
+                type="button"
+                disabled={isAnyAdding}
+                onClick={() => onQuickAdd(product, activeVariant)}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+              >
+                {isAdding ? 'Adding...' : 'Quick Add'}
+              </button>
+            )
           )}
           <Link
             href={`/products/${encodeURIComponent(product.slug || '')}`}
