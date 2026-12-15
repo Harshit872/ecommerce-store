@@ -28,7 +28,7 @@ function createMessageId() {
 
 export default function ChatWidget() {
   const pathname = usePathname() || '';
-  const { addItem, openDrawer } = useCart();
+  const { addItem, openDrawer, isOpen: isCartDrawerOpen } = useCart();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -49,7 +49,16 @@ export default function ChatWidget() {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            setMessages(parsed.slice(-20));
+            const validMessages = parsed
+              .filter(
+                (m) =>
+                  m &&
+                  typeof m === 'object' &&
+                  (m.role === 'user' || m.role === 'assistant') &&
+                  typeof m.content === 'string'
+              )
+              .slice(-20);
+            setMessages(validMessages);
           }
         }
       } catch {
@@ -78,13 +87,13 @@ export default function ChatWidget() {
   useEffect(() => {
     if (!isOpen) return undefined;
     function onKeyDown(e) {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isCartDrawerOpen) {
         setIsOpen(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen]);
+  }, [isOpen, isCartDrawerOpen]);
 
   useEffect(() => {
     if (retryAfter <= 0) return undefined;

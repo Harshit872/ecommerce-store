@@ -100,6 +100,13 @@ export default function CartProvider({ children }) {
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const mergedUserIdRef = useRef(null);
+  const itemsRef = useRef(items);
+  const pricingRef = useRef(pricing);
+
+  useEffect(() => {
+    itemsRef.current = items;
+    pricingRef.current = pricing;
+  }, [items, pricing]);
 
   const hydrateGuest = useCallback(async (rawItems) => {
     if (!rawItems.length) {
@@ -255,13 +262,14 @@ export default function CartProvider({ children }) {
   const addItem = useCallback(
     async (itemMeta, options = {}) => {
       const { openDrawer: shouldOpenDrawer = true } = options;
-      const prevItems = items;
-      const prevPricing = pricing;
+      const prevItems = itemsRef.current;
+      const prevPricing = pricingRef.current;
       const addQty = Math.max(1, Number(itemMeta.quantity || 1));
       const maxAllowed = Math.min(
         MAX_ITEM_QTY,
         Number(itemMeta.availableStock ?? MAX_ITEM_QTY)
       );
+      if (maxAllowed <= 0) return;
 
       let nextItems;
       const idx = prevItems.findIndex(
@@ -295,15 +303,18 @@ export default function CartProvider({ children }) {
         ];
       }
 
+      const nextPricing = computeOptimisticPricing(nextItems);
+      itemsRef.current = nextItems;
+      pricingRef.current = nextPricing;
       setItems(nextItems);
-      setPricing(computeOptimisticPricing(nextItems));
+      setPricing(nextPricing);
       if (shouldOpenDrawer) {
         setIsOpen(true);
       }
 
       await syncWithServer(nextItems, prevItems, prevPricing);
     },
-    [items, pricing, syncWithServer]
+    [syncWithServer]
   );
 
   const updateQuantity = useCallback(
