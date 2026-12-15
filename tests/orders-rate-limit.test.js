@@ -16,6 +16,12 @@ vi.mock('@/lib/db', () => ({
 vi.mock('@/models/Order', () => ({
   default: {
     create: vi.fn().mockResolvedValue({}),
+    findOne: vi.fn().mockImplementation((filter) =>
+      filter?.paymentStatus === 'paid'
+        ? Promise.resolve(null)
+        : { sort: vi.fn().mockResolvedValue(null) }
+    ),
+    updateMany: vi.fn().mockResolvedValue({ modifiedCount: 0 }),
   },
 }));
 
@@ -49,6 +55,7 @@ import { extractClientIp, checkRateLimit } from '@/lib/rateLimit';
 import dbConnect from '@/lib/db';
 import Order from '@/models/Order';
 import { calculateOrderQuote } from '@/lib/pricing';
+import { getRazorpayClient } from '@/lib/razorpay';
 import {
   commitOrderInventoryAndCoupon,
   getSessionLockState,
@@ -183,5 +190,43 @@ describe('POST /api/orders — COD RateLimitBucket protection', () => {
     const res = await POST(req);
     expect(res.status).toBe(400);
     expect(checkRateLimit).not.toHaveBeenCalled();
+  });
+
+  it('blocks burst Razorpay order initiation with 429 and Retry-After header when RateLimitBucket denies', async () => {
+    const rzpOrdersCreate = vi.fn();
+    getRazorpayClient.mockReturnValue({
+      orders: { create: rzpOrdersCreate },
+    });
+    checkRateLimit.mockResolvedValueOnce({
+      allowed: false,
+      remaining: 0,
+      count: 16,
+      resetAt: new Date('2026-12-15T08:15:00.000Z'),
+      retryAfterSeconds: 600,
+    });
+
+    const req = new Request('http://localhost/api/orders', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': '203.0.113.88',
+      },
+      body: JSON.stringify({ ...makeCodPayload(), paymentMethod: 'razorpay' }),
+    });
+
+    const res = await POST(req);
+    const data = await res.json();
+
+    expect(extractClientIp).toHaveBeenCalledTimes(1);
+    expect(checkRateLimit).toHaveBeenCalledWith({
+      key: 'order_razorpay:203.0.113.88',
+      limit: 15,
+      windowMs: 900000,
+    });
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('600');
+    expect(data.retryAfterSeconds).toBe(600);
+    expect(dbConnect).not.toHaveBeenCalled();
+    expect(rzpOrdersCreate).not.toHaveBeenCalled();
   });
 });
