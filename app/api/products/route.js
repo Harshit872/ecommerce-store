@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { getProductsWithLiveStock } from "@/lib/inventory";
 
+function parseRupeesToPaise(raw) {
+    if (raw === null || raw === "") return undefined;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    return Math.round(num * 100);
+}
+
 export async function GET(request) {
     try {
         const { searchParams } = new URL(request.url);
@@ -9,8 +16,8 @@ export async function GET(request) {
             category: searchParams.get("category") || "",
             size: searchParams.get("size") || "",
             color: searchParams.get("color") || "",
-            minPrice: searchParams.get("minPrice") ? Number(searchParams.get("minPrice")) : undefined,
-            maxPrice: searchParams.get("maxPrice") ? Number(searchParams.get("maxPrice")) : undefined,
+            minPrice: parseRupeesToPaise(searchParams.get("minPrice")),
+            maxPrice: parseRupeesToPaise(searchParams.get("maxPrice")),
             inStock: searchParams.get("inStock") || "",
             sort: searchParams.get("sort") || "",
             featured: searchParams.get("featured") || "",
