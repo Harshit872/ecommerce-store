@@ -16,6 +16,10 @@ export const metadata = {
   title: 'ATELIER — Contemporary Fashion & Apparel',
   description:
     'Discover curated contemporary apparel with live variant stock, transparent INR pricing, and trusted checkout.',
+  icons: {
+    icon: '/icon.png',
+    apple: '/apple-icon.png',
+  },
 };
 
 export default function RootLayout({ children }) {
