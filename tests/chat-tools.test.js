@@ -211,6 +211,14 @@ function makeInventoryDeps(catalog, locksEntries = []) {
         if (query.slug && p.slug !== query.slug) {
           return false;
         }
+        if (query.name) {
+          if (query.name instanceof RegExp && !query.name.test(p.name)) {
+            return false;
+          }
+          if (typeof query.name === 'string' && p.name !== query.name) {
+            return false;
+          }
+        }
         return true;
       }) || null
     );
