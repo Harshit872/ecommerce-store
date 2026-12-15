@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { runShoppingAssistant } from '@/lib/groqChat';
+import { checkRateLimit, extractClientIp } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
+
+const CHAT_LIMIT = 20;
+const CHAT_WINDOW_MS = 10 * 60 * 1000;
 
 const chatMessageSchema = z.discriminatedUnion('role', [
   z.object({
@@ -57,6 +61,28 @@ export async function POST(request) {
       return NextResponse.json(
         { error: 'The latest message must come from the user.' },
         { status: 400 }
+      );
+    }
+
+    const ip = extractClientIp(request);
+    const rateLimit = await checkRateLimit({
+      key: `chat:${ip}`,
+      limit: CHAT_LIMIT,
+      windowMs: CHAT_WINDOW_MS,
+    });
+
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: 'Message limit reached (20 requests per 10 minutes).',
+          retryAfterSeconds: rateLimit.retryAfterSeconds,
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(rateLimit.retryAfterSeconds),
+          },
+        }
       );
     }
 

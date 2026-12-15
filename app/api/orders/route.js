@@ -12,10 +12,23 @@ import {
   signReceiptToken,
 } from '@/lib/checkout';
 import { getRazorpayClient } from '@/lib/razorpay';
+import { checkRateLimit, extractClientIp } from '@/lib/rateLimit';
+
+const COD_LIMIT = 10;
+const COD_WINDOW_MS = 15 * 60 * 1000;
 
 export async function POST(request) {
   try {
-    const body = await request.json();
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON request body' },
+        { status: 400 }
+      );
+    }
+
     const parsed = checkoutOrderSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -31,6 +44,31 @@ export async function POST(request) {
     const { sessionId, items, couponCode, paymentMethod, shippingAddress } =
       parsed.data;
     const email = parsed.data.email.trim().toLowerCase();
+
+    if (paymentMethod === 'cod') {
+      const ip = extractClientIp(request);
+      const rateLimit = await checkRateLimit({
+        key: `order_cod:${ip}`,
+        limit: COD_LIMIT,
+        windowMs: COD_WINDOW_MS,
+      });
+
+      if (!rateLimit.allowed) {
+        return NextResponse.json(
+          {
+            error:
+              'Too many COD order attempts. Please wait before trying again.',
+            retryAfterSeconds: rateLimit.retryAfterSeconds,
+          },
+          {
+            status: 429,
+            headers: {
+              'Retry-After': String(rateLimit.retryAfterSeconds),
+            },
+          }
+        );
+      }
+    }
 
     await dbConnect();
 

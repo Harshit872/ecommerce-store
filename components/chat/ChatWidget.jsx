@@ -647,7 +647,7 @@ export default function ChatWidget() {
       {retryAfter > 0 && (
         <div
           role="alert"
-          className="border-t border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 tabular-nums"
+          className="border-t border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800 tabular-nums"
         >
           Message limit reached (20 requests per 10 minutes). You can send your
           next message in {retryAfter}s.
