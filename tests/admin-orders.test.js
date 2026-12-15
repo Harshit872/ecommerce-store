@@ -444,4 +444,76 @@ describe('Admin order fulfillment state machine (lib/adminOrders.js)', () => {
     expect(res.order.paymentStatus).toBe('refunded');
     expect(productUpdateOne).toHaveBeenCalledTimes(1);
   });
+
+  it('immediately deletes InventoryLock and marks unpaid pending Razorpay order paymentStatus=failed on cancel without restoring product stock', async () => {
+    const refundMock = vi.fn();
+    const productUpdateOne = vi.fn();
+    const lockDeleteMany = vi.fn().mockResolvedValue({ deletedCount: 2 });
+    const findByIdAndUpdate = vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: 'ord_rzp_unpaid',
+        orderNumber: 'ATL-20261215-RZP2',
+        fulfillmentStatus: 'Cancelled',
+        paymentMethod: 'razorpay',
+        paymentStatus: 'failed',
+        checkoutSessionId: 'sess_unpaid_123',
+        stockCommitted: false,
+        items: [{ productId: 'prod_1', sku: 'ATL-JKT-M-BLK', quantity: 1 }],
+      }),
+    });
+
+    const OrderModel = {
+      findById: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: 'ord_rzp_unpaid',
+          orderNumber: 'ATL-20261215-RZP2',
+          fulfillmentStatus: 'Placed',
+          paymentMethod: 'razorpay',
+          paymentStatus: 'pending',
+          checkoutSessionId: 'sess_unpaid_123',
+          stockCommitted: false,
+          items: [{ productId: 'prod_1', sku: 'ATL-JKT-M-BLK', quantity: 1 }],
+        }),
+      }),
+      findOneAndUpdate: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: 'ord_rzp_unpaid',
+          orderNumber: 'ATL-20261215-RZP2',
+          fulfillmentStatus: 'Cancelled',
+          paymentMethod: 'razorpay',
+          paymentStatus: 'pending',
+          checkoutSessionId: 'sess_unpaid_123',
+          stockCommitted: false,
+          items: [{ productId: 'prod_1', sku: 'ATL-JKT-M-BLK', quantity: 1 }],
+        }),
+      }),
+      findByIdAndUpdate,
+    };
+
+    const res = await cancelAdminOrder({
+      orderId: 'ord_rzp_unpaid',
+      reason: 'Fraud check cancelled before capture',
+      deps: {
+        connectFn: vi.fn(),
+        OrderModel,
+        ProductModel: { updateOne: productUpdateOne },
+        InventoryLockModel: { deleteMany: lockDeleteMany },
+        getRazorpayFn: () => ({ payments: { refund: refundMock } }),
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.statusCode).toBe(200);
+    expect(lockDeleteMany).toHaveBeenCalledWith({
+      sessionId: 'sess_unpaid_123',
+    });
+    expect(findByIdAndUpdate).toHaveBeenCalledWith(
+      'ord_rzp_unpaid',
+      { $set: { paymentStatus: 'failed' } },
+      { new: true }
+    );
+    expect(res.order.paymentStatus).toBe('failed');
+    expect(productUpdateOne).not.toHaveBeenCalled();
+    expect(refundMock).not.toHaveBeenCalled();
+  });
 });

@@ -253,4 +253,73 @@ describe('confirmRazorpayOrder & failRazorpayOrder', () => {
     expect(res.status).toBe('failed');
     expect(releaseMock).toHaveBeenCalledWith({ sessionId: 'sess_fail' });
   });
+
+  it('auto-refunds and refuses to resurrect an already-Cancelled unpaid order on late webhook capture', async () => {
+    const refundMock = vi.fn().mockResolvedValue({ id: 'rfnd_cancelled_1' });
+    const releaseMock = vi.fn().mockResolvedValue({ deletedCount: 0 });
+    const commitMock = vi.fn();
+    const orderUpdate = vi.fn().mockResolvedValue({
+      _id: 'ord_cancelled_late',
+      orderNumber: 'ATL-20261215-CANCEL1',
+      paymentStatus: 'refunded',
+      fulfillmentStatus: 'Cancelled',
+    });
+
+    const OrderModel = {
+      findOne: vi.fn().mockResolvedValue({
+        _id: 'ord_cancelled_late',
+        orderNumber: 'ATL-20261215-CANCEL1',
+        email: 'cancelled@example.com',
+        checkoutSessionId: 'sess_cancelled_1',
+        items: [{ productId: 'p1', sku: 'SKU-1', quantity: 1 }],
+        pricing: { total: 199900 },
+        paymentStatus: 'failed',
+        fulfillmentStatus: 'Cancelled',
+        stockCommitted: false,
+      }),
+      findOneAndUpdate: orderUpdate,
+    };
+
+    const res = await confirmRazorpayOrder({
+      razorpayOrderId: 'order_rzp_cancelled_1',
+      razorpayPaymentId: 'pay_rzp_cancelled_1',
+      webhookEventId: 'evt_cancelled_late_1',
+      paidAmountPaise: 199900,
+      currency: 'INR',
+      deps: {
+        connectFn: vi.fn(),
+        OrderModel,
+        CartModel: { updateOne: vi.fn() },
+        InventoryLockModel: { find: vi.fn() },
+        commitFn: commitMock,
+        releaseFn: releaseMock,
+        getRazorpayFn: () => ({ payments: { refund: refundMock } }),
+      },
+    });
+
+    expect(res).toEqual({
+      status: 'refunded_unavailable',
+      orderNumber: 'ATL-20261215-CANCEL1',
+      reason: 'Order was cancelled before payment capture',
+    });
+    expect(commitMock).not.toHaveBeenCalled();
+    expect(refundMock).toHaveBeenCalledWith('pay_rzp_cancelled_1', {
+      speed: 'normal',
+      notes: {
+        orderNumber: 'ATL-20261215-CANCEL1',
+        reason: 'Order was cancelled before payment capture',
+      },
+    });
+    expect(orderUpdate).toHaveBeenLastCalledWith(
+      { _id: 'ord_cancelled_late', paymentStatus: { $ne: 'paid' } },
+      {
+        $set: {
+          paymentStatus: 'refunded',
+          razorpayPaymentId: 'pay_rzp_cancelled_1',
+        },
+      },
+      { new: true }
+    );
+    expect(releaseMock).toHaveBeenCalledWith({ sessionId: 'sess_cancelled_1' });
+  });
 });
