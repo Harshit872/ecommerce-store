@@ -4,6 +4,7 @@ import CartProvider from '@/components/providers/CartProvider';
 import Navbar from '@/components/layout/Navbar';
 import Footer from '@/components/layout/Footer';
 import CartDrawer from '@/components/cart/CartDrawer';
+import ChatWidget from '@/components/chat/ChatWidget';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -27,6 +28,7 @@ export default function RootLayout({ children }) {
             <div className="flex-1">{children}</div>
             <Footer />
             <CartDrawer />
+            <ChatWidget />
           </CartProvider>
         </AuthProvider>
       </body>
