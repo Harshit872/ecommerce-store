@@ -20,6 +20,7 @@ import { extractClientIp, checkRateLimit } from '@/lib/rateLimit';
 import {
   MAX_TOOL_STEPS,
   runShoppingAssistant,
+  sanitizeAssistantReply,
 } from '@/lib/groqChat';
 
 describe('POST /api/chat — validation, rate limiting & Groq orchestration', () => {
@@ -275,5 +276,43 @@ describe('POST /api/chat — validation, rate limiting & Groq orchestration', ()
       if (prevFallback === undefined) delete process.env.GROQ_FALLBACK_MODEL;
       else process.env.GROQ_FALLBACK_MODEL = prevFallback;
     }
+  });
+
+  it('Test 4 (clean formatting): forbids Markdown tables and HTML tags in system prompt and strips stray <br> or pipe tables', async () => {
+    expect(sanitizeAssistantReply('Hello<br>World<br/>!')).toBe('Hello World !');
+    expect(
+      sanitizeAssistantReply(
+        'Here are our shirts:\n| Name | Price |\n|---|---|\n| Linen Shirt | ₹1,899 |'
+      )
+    ).toBe('Here are our shirts: Name — Price Linen Shirt — ₹1,899');
+
+    const createMock = vi.fn().mockResolvedValueOnce({
+      model: 'openai/gpt-oss-20b',
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: 'We have great linen shirts in Size M.<br/>Tap a card below to view or add to your bag.',
+          },
+        },
+      ],
+    });
+
+    const result = await runShoppingAssistant({
+      historyMessages: [{ role: 'user', content: 'Size M shirts' }],
+      deps: {
+        client: { chat: { completions: { create: createMock } } },
+        executeTool: vi.fn(),
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.reply).not.toContain('<br');
+    expect(result.reply).toBe(
+      'We have great linen shirts in Size M. Tap a card below to view or add to your bag.'
+    );
+    const systemPrompt = createMock.mock.calls[0][0].messages[0].content;
+    expect(systemPrompt).toMatch(/Never use Markdown tables/i);
+    expect(systemPrompt).toMatch(/never output HTML tags/i);
   });
 });

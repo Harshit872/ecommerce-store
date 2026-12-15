@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import {
   CheckCircle2,
-  RotateCcw,
   SendHorizontal,
   Sparkles,
   X,
@@ -13,7 +13,9 @@ import {
 import ChatProductCard from '@/components/chat/ChatProductCard';
 import { useCart } from '@/components/providers/CartProvider';
 
-const CHAT_HISTORY_STORAGE_KEY = 'atelier_chat_history_v1';
+const GUEST_CHAT_STORAGE_KEY = 'atelier_chat_guest_v1';
+const LEGACY_SESSION_CHAT_KEY = 'atelier_chat_history_v1';
+const MAX_LOCAL_MESSAGES = 40;
 
 const STARTER_PROMPTS = [
   'Shirts under ₹1,500',
@@ -26,63 +28,199 @@ function createMessageId() {
   return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function sanitizeStoredList(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(
+      (m) =>
+        m &&
+        typeof m === 'object' &&
+        !m.isError &&
+        (m.role === 'user' || m.role === 'assistant') &&
+        typeof m.content === 'string' &&
+        m.content.trim().length > 0
+    )
+    .map((m) => ({
+      id: typeof m.id === 'string' && m.id.trim() ? m.id : createMessageId(),
+      role: m.role,
+      content: m.content.trim(),
+      products: Array.isArray(m.products) ? m.products.slice(0, 4) : [],
+      disambiguation: m.disambiguation ?? null,
+      actions: Array.isArray(m.actions) ? m.actions.slice(0, 10) : [],
+      addedItems: Array.isArray(m.addedItems) ? m.addedItems.slice(0, 10) : [],
+      disambiguationAdded: m.disambiguationAdded ?? null,
+    }))
+    .slice(-MAX_LOCAL_MESSAGES);
+}
+
+function readGuestChat() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(GUEST_CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return sanitizeStoredList(parsed);
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestChat(messages) {
+  if (typeof window === 'undefined') return;
+  try {
+    const sanitized = sanitizeStoredList(messages);
+    if (sanitized.length === 0) {
+      window.localStorage.removeItem(GUEST_CHAT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        GUEST_CHAT_STORAGE_KEY,
+        JSON.stringify(sanitized)
+      );
+    }
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+function clearGuestChatStorage() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(GUEST_CHAT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export default function ChatWidget() {
   const pathname = usePathname() || '';
+  const { data: session, status } = useSession();
   const { addItem, openDrawer, isOpen: isCartDrawerOpen } = useCart();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [pendingAddKey, setPendingAddKey] = useState('');
   const [addedKeys, setAddedKeys] = useState({});
-  const hydratedRef = useRef(false);
+  const messagesRef = useRef([]);
+  const activeOwnerRef = useRef(null);
   const messagesEndRef = useRef(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.resolve().then(() => {
-      if (cancelled) return;
-      try {
-        const raw = window.sessionStorage.getItem(CHAT_HISTORY_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            const validMessages = parsed
-              .filter(
-                (m) =>
-                  m &&
-                  typeof m === 'object' &&
-                  (m.role === 'user' || m.role === 'assistant') &&
-                  typeof m.content === 'string'
-              )
-              .slice(-20);
-            setMessages(validMessages);
-          }
+  const userId = session?.user?.id || null;
+
+  const persistMessages = useCallback(
+    async (nextMessages) => {
+      const sanitized = sanitizeStoredList(nextMessages);
+      if (status === 'authenticated' && userId) {
+        try {
+          await fetch('/api/chat/history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'replace',
+              messages: sanitized,
+            }),
+          });
+        } catch {
+          // Ignore transient network errors; UI state remains intact
         }
-      } catch {
-        // Ignore malformed sessionStorage payloads
-      } finally {
-        hydratedRef.current = true;
+      } else if (status === 'unauthenticated') {
+        writeGuestChat(sanitized);
       }
-    });
-    return () => {
-      cancelled = true;
-    };
+    },
+    [status, userId]
+  );
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem(LEGACY_SESSION_CHAT_KEY);
+    } catch {
+      // Ignore sessionStorage cleanup errors
+    }
   }, []);
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
-    try {
-      window.sessionStorage.setItem(
-        CHAT_HISTORY_STORAGE_KEY,
-        JSON.stringify(messages.slice(-20))
-      );
-    } catch {
-      // Ignore storage quota errors
+    if (status === 'loading') return undefined;
+
+    const targetOwner =
+      status === 'authenticated' && userId ? `user:${userId}` : 'guest';
+
+    if (activeOwnerRef.current === targetOwner) {
+      return undefined;
     }
-  }, [messages]);
+
+    // Immediately clear prior account/guest messages so no user ever sees another's chat
+    activeOwnerRef.current = targetOwner;
+    messagesRef.current = [];
+    let cancelled = false;
+
+    Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setMessages([]);
+      setAddedKeys({});
+      setInput('');
+      setRetryAfter(0);
+
+      if (targetOwner === 'guest') {
+        const guestMsgs = readGuestChat();
+        if (cancelled) return;
+        messagesRef.current = guestMsgs;
+        setMessages(guestMsgs);
+        return;
+      }
+
+      const guestMsgs = readGuestChat();
+      if (guestMsgs.length > 0) {
+        clearGuestChatStorage();
+        try {
+          const res = await fetch('/api/chat/history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'merge',
+              messages: guestMsgs,
+            }),
+          });
+          if (!cancelled && res.ok) {
+            const data = await res.json();
+            const merged = sanitizeStoredList(data?.messages);
+            messagesRef.current = merged;
+            setMessages(merged);
+            return;
+          }
+          // Restore guest messages locally if merge failed transiently
+          if (!cancelled) {
+            writeGuestChat(guestMsgs);
+            messagesRef.current = guestMsgs;
+            setMessages(guestMsgs);
+          }
+        } catch {
+          if (!cancelled) {
+            writeGuestChat(guestMsgs);
+            messagesRef.current = guestMsgs;
+            setMessages(guestMsgs);
+          }
+        }
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/chat/history');
+        if (!cancelled && res.ok) {
+          const data = await res.json();
+          const saved = sanitizeStoredList(data?.messages);
+          messagesRef.current = saved;
+          setMessages(saved);
+        }
+      } catch {
+        // Ignore transient fetch errors on initial history load
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [status, userId]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -108,13 +246,12 @@ export default function ChatWidget() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, isOpen]);
 
-  if (pathname === '/checkout' || pathname.startsWith('/admin')) {
+  if (pathname?.startsWith('/admin') || pathname?.startsWith('/checkout')) {
     return null;
   }
 
   async function dispatchChatHistory(historyWithLatestUser) {
     setLoading(true);
-    setConfirmClear(false);
 
     const outboundMessages = historyWithLatestUser
       .filter(
@@ -144,20 +281,20 @@ export default function ChatWidget() {
       }
 
       if (!res.ok || data?.ok === false) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: createMessageId(),
-            role: 'assistant',
-            content:
-              data?.reply ||
-              'Unable to reach the assistant right now. Click Retry Request below, or browse all live inventory in Shop All.',
-            products: [],
-            disambiguation: null,
-            actions: [],
-            isError: true,
-          },
-        ]);
+        const errTurn = {
+          id: createMessageId(),
+          role: 'assistant',
+          content:
+            data?.reply ||
+            'Unable to reach the assistant right now. Click Retry Request below, or browse all live inventory in Shop All.',
+          products: [],
+          disambiguation: null,
+          actions: [],
+          isError: true,
+        };
+        const nextWithErr = [...messagesRef.current, errTurn];
+        messagesRef.current = nextWithErr;
+        setMessages(nextWithErr);
         setLoading(false);
         return;
       }
@@ -204,21 +341,24 @@ export default function ChatWidget() {
         isError: false,
       };
 
-      setMessages((prev) => [...prev, assistantReply]);
+      const nextMessages = [...messagesRef.current, assistantReply];
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      await persistMessages(nextMessages);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createMessageId(),
-          role: 'assistant',
-          content:
-            'Unable to reach the assistant right now. Click Retry Request below, or browse all live inventory in Shop All.',
-          products: [],
-          disambiguation: null,
-          actions: [],
-          isError: true,
-        },
-      ]);
+      const errTurn = {
+        id: createMessageId(),
+        role: 'assistant',
+        content:
+          'Unable to reach the assistant right now. Click Retry Request below, or browse all live inventory in Shop All.',
+        products: [],
+        disambiguation: null,
+        actions: [],
+        isError: true,
+      };
+      const nextWithErr = [...messagesRef.current, errTurn];
+      messagesRef.current = nextWithErr;
+      setMessages(nextWithErr);
     } finally {
       setLoading(false);
     }
@@ -234,15 +374,17 @@ export default function ChatWidget() {
       content: trimmed,
     };
 
-    const nextHistory = [...messages, userTurn];
+    const nextHistory = [...messagesRef.current, userTurn];
+    messagesRef.current = nextHistory;
     setMessages(nextHistory);
     setInput('');
+    await persistMessages(nextHistory);
     await dispatchChatHistory(nextHistory);
   }
 
   async function handleRetryLastRequest() {
     if (loading || retryAfter > 0) return;
-    const withoutTrailingErrors = [...messages];
+    const withoutTrailingErrors = [...messagesRef.current];
     while (
       withoutTrailingErrors.length > 0 &&
       withoutTrailingErrors[withoutTrailingErrors.length - 1].isError
@@ -252,17 +394,25 @@ export default function ChatWidget() {
     const hasUserTurn = withoutTrailingErrors.some((m) => m.role === 'user');
     if (!hasUserTurn) return;
 
+    messagesRef.current = withoutTrailingErrors;
     setMessages(withoutTrailingErrors);
     await dispatchChatHistory(withoutTrailingErrors);
   }
 
-  function handleClearConfirm() {
+  async function handleNewChat() {
+    if (loading) return;
+    messagesRef.current = [];
     setMessages([]);
-    setConfirmClear(false);
-    try {
-      window.sessionStorage.removeItem(CHAT_HISTORY_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+    setAddedKeys({});
+    setInput('');
+    if (status === 'authenticated' && userId) {
+      try {
+        await fetch('/api/chat/history', { method: 'DELETE' });
+      } catch {
+        // Ignore transient errors
+      }
+    } else {
+      clearGuestChatStorage();
     }
   }
 
@@ -321,20 +471,21 @@ export default function ChatWidget() {
         { openDrawer: false }
       );
       setAddedKeys((prev) => ({ ...prev, [addKey]: true }));
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msgId
-            ? {
-                ...m,
-                disambiguationAdded: {
-                  sku: option.sku,
-                  size: option.size,
-                  color: option.color,
-                },
-              }
-            : m
-        )
+      const nextMessages = messagesRef.current.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              disambiguationAdded: {
+                sku: option.sku,
+                size: option.size,
+                color: option.color,
+              },
+            }
+          : m
       );
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      await persistMessages(nextMessages);
     } finally {
       setPendingAddKey('');
     }
@@ -367,13 +518,16 @@ export default function ChatWidget() {
       className="fixed inset-0 z-40 flex h-[100dvh] w-full flex-col bg-white md:inset-auto md:bottom-6 md:right-6 md:h-[580px] md:max-h-[calc(100vh-48px)] md:w-[400px] md:max-w-[calc(100vw-32px)] md:overflow-hidden md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="h-4 w-4 shrink-0 text-slate-900" aria-hidden="true" />
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles
+            className="h-4 w-4 shrink-0 text-slate-900"
+            aria-hidden="true"
+          />
           <h2 className="truncate text-base font-semibold leading-tight text-slate-900">
             Atelier Assistant
           </h2>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700">
+          <span className="hidden shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 sm:inline-flex">
             <span
               className="h-1.5 w-1.5 rounded-full bg-emerald-700"
               aria-hidden="true"
@@ -382,17 +536,16 @@ export default function ChatWidget() {
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setConfirmClear((prev) => !prev)}
-              aria-label="Clear chat"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={handleNewChat}
+            disabled={loading}
+            aria-label="New Chat"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-slate-900 hover:text-slate-900 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+          >
+            + New Chat
+          </button>
           <button
             type="button"
             onClick={() => setIsOpen(false)}
@@ -403,31 +556,6 @@ export default function ChatWidget() {
           </button>
         </div>
       </div>
-
-      {/* Inline Clear Confirmation */}
-      {confirmClear && (
-        <div className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2">
-          <span className="text-xs font-semibold text-rose-800">
-            Clear conversation?
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleClearConfirm}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-rose-700 px-3 text-xs font-semibold text-white transition hover:bg-rose-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
-            >
-              Confirm Clear
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmClear(false)}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:border-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
-            >
-              Keep Chat
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Message Stream */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
