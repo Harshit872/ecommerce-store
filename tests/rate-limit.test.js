@@ -156,4 +156,58 @@ describe('checkRateLimit', () => {
       retryAfterSeconds: 0,
     });
   });
+
+  it('uses Upstash sliding window when upstashLimiter or Upstash env vars are active', async () => {
+    const now = new Date('2026-12-14T10:00:00.000Z');
+    const resetMs = now.getTime() + 45_000;
+    const upstashLimiter = {
+      limit: vi
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          limit: 5,
+          remaining: 4,
+          reset: resetMs,
+          pending: Promise.resolve(),
+        })
+        .mockResolvedValueOnce({
+          success: false,
+          limit: 5,
+          remaining: 0,
+          reset: resetMs,
+          pending: Promise.resolve(),
+        }),
+    };
+
+    const allowedRes = await checkRateLimit({
+      key: 'signup_otp_ip:203.0.113.10',
+      limit: 5,
+      windowMs: 15 * 60 * 1000,
+      now,
+      deps: { upstashLimiter },
+    });
+    expect(allowedRes).toEqual({
+      allowed: true,
+      remaining: 4,
+      count: 1,
+      resetAt: new Date(resetMs),
+      retryAfterSeconds: 0,
+    });
+
+    const blockedRes = await checkRateLimit({
+      key: 'signup_otp_ip:203.0.113.10',
+      limit: 5,
+      windowMs: 15 * 60 * 1000,
+      now,
+      deps: { upstashLimiter },
+    });
+    expect(blockedRes).toEqual({
+      allowed: false,
+      remaining: 0,
+      count: 6,
+      resetAt: new Date(resetMs),
+      retryAfterSeconds: 45,
+    });
+    expect(upstashLimiter.limit).toHaveBeenCalledTimes(2);
+  });
 });

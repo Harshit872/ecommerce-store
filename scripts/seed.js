@@ -131,6 +131,7 @@ async function seed() {
       email: adminEmail,
       password: adminPassword,
       role: 'admin',
+      emailVerified: new Date(),
     });
     console.log(`Seeded admin user: ${adminEmail}`);
   } else {
